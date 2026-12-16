@@ -58,7 +58,7 @@ public:
 	float get_range_distance(uint8_t tag_a_id, uint8_t tag_b_id);
 	RingBuffer ringbuffer_uwb_rx, ringbuffer_uwb_tx;
 	void send_buff(uint8_t* buf, uint16_t len);
-
+	float *pos_x_prt, *pos_y_prt, *pos_z_prt;//发送自己位置，接收伙伴位置
 private:
 
 	typedef enum{

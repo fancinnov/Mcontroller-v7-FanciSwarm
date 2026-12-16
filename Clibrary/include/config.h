@@ -123,6 +123,9 @@
 #define LIDAR_OFFSET_Y 0.0f
 #define LIDAR_OFFSET_Z 0.0f	//安装在上方为负值,安装在下方为正值
 
+//VIO
+#define USE_VIO 0 // if use VIO, set 1; else set 0; COMM_2: MAV_COMM 921600
+
 //配置锁定模式
 #define USE_CH8_LOCK 0
 
@@ -168,6 +171,6 @@
 #endif
 
 #define VERSION_HARDWARE 721
-#define VERSION_FIRMWARE 2026103001
+#define VERSION_FIRMWARE 2026121601
 
 #endif /* INCLUDE_CONFIG_H_ */

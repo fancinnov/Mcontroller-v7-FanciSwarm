@@ -36,6 +36,7 @@
 #include "ringbuffer.h"
 #include "config.h"
 #include "gnss/gps.h"
+#include "lm/lm.h"
 
 #ifdef __cplusplus
 extern "C" {

@@ -62,6 +62,7 @@ static bool use_gcs_target=false;
 static bool get_ego_mission=false;
 static bool use_follow=false;
 static bool rf_alt_raw_healthy=false;
+static bool update_ned=false;
 
 static float accel_filt_hz=10;//HZ
 static float gyro_filt_hz=20;//HZ
@@ -83,7 +84,7 @@ static float mav_x_target=0.0f, mav_y_target=0.0f, mav_z_target=0.0f, mav_vx_tar
 static float completion_percent=0;
 static float uwb_yaw_delta=0.0f;
 static float takeoff_alt=0.0f;
-static float odom_z_last=0.0f;
+static float odom_pos_x=0.0f, odom_pos_y=0.0f, odom_vel_x=0.0f, odom_vel_y=0.0f, odom_z_last=0.0f;
 static float vins_tc=0.07f;//vins延迟0.07s
 static float lidar_tc=0.05f;//lidar延迟0.05s
 static float motion_tc=0.1f;//动捕传输延迟0.1s
@@ -99,7 +100,7 @@ static Vector3f accel_correct, gyro_correct, mag_correct;		//修正后的加速�
 static Vector3f accel_filt, gyro_filt, mag_filt;				//滤波优化后的加速度、角速度、磁罗盘测量值
 static Vector3f accel_ef, gyro_ef, accel_ef_filt;				//地球坐标系下的三轴加速度、角速度
 static Vector3f gyro_offset;
-static Vector3f odom_3d,odom_offset,uwb_pos,vel_ned_acc;
+static Vector3f odom_3d,odom_vel_3d,odom_vel_bf,odom_offset,uwb_pos,vel_ned_acc,ned_odom_offset;
 static Location gnss_origin_pos, gnss_current_pos;
 static Vector3f ned_current_pos, ned_current_vel;
 static Matrix3f dcm_matrix, dcm_matrix_correct;										//旋转矩阵
@@ -415,6 +416,12 @@ void update_dataflash(void){
 		 * *************************************************/
 	}
 	set_fs_rid(param->fs_uid_type.value, sn_num, param->real_name_reg.value, param->drone_activated.value);
+	mavlink_get_channel_status(MAVLINK_COMM_0)->flags|= MAVLINK_STATUS_FLAG_OUT_MAVLINK1;
+	mavlink_get_channel_status(MAVLINK_COMM_1)->flags|= MAVLINK_STATUS_FLAG_OUT_MAVLINK1;
+	mavlink_get_channel_status(MAVLINK_COMM_2)->flags|= MAVLINK_STATUS_FLAG_OUT_MAVLINK1;
+	mavlink_get_channel_status(MAVLINK_COMM_3)->flags|= MAVLINK_STATUS_FLAG_OUT_MAVLINK1;
+	mavlink_get_channel_status(MAVLINK_COMM_4)->flags|= MAVLINK_STATUS_FLAG_OUT_MAVLINK1;
+	mavlink_get_channel_status(MAVLINK_COMM_5)->flags|= MAVLINK_STATUS_FLAG_OUT_MAVLINK1;
 }
 
 void set_comm_bandrate(void){
@@ -766,6 +773,8 @@ static mavlink_local_position_ned_cov_t local_position_ned_cov;
 static mavlink_set_position_target_local_ned_t set_position_target_local_ned, set_goal_point;
 static mavlink_global_vision_position_estimate_t pose;
 static mavlink_set_actuator_control_target_t actuator;
+static mavlink_odometry_t odometry_vio;
+static mavlink_distance_sensor_t distance_sensor;
 static uint8_t gcs_channel=255,offboard_channel=255,camera_channel=255;
 static uint16_t gnss_point_statis=0;
 static uint8_t gnss_reset_notify=0;
@@ -800,6 +809,7 @@ static mavlink_timesync_t system_version;
 static mavlink_system_time_t system_sn_num;
 static float odom_dt=0.0f;
 static uint8_t heartbeat_req_id=MAV_COMP_ID_AUTOPILOT1;
+static float roll_odom, pitch_odom, yaw_odom;
 void parse_mavlink_data(mavlink_channel_t chan, uint8_t data, mavlink_message_t* msg_received, mavlink_status_t* status){
 	if (mavlink_parse_char(chan, data, msg_received, status)){
 		if((msg_received->compid>=MAV_COMP_ID_USER1)&&(msg_received->compid<=MAV_COMP_ID_USER20)&&(msg_received->compid!=param->uwb_tag_id.value-1+MAV_COMP_ID_USER1)){
@@ -2100,6 +2110,50 @@ void parse_mavlink_data(mavlink_channel_t chan, uint8_t data, mavlink_message_t*
 //				Servo_Set_Value(3, 1000+500*actuator.controls[2]);
 //				Servo_Set_Value(4, 1000+500*actuator.controls[3]);
 				break;
+			case MAVLINK_MSG_ID_ODOMETRY:
+				mavlink_msg_odometry_decode(msg_received, &odometry_vio);
+			    mavlink_quaternion_to_euler(odometry_vio.q, &roll_odom, &pitch_odom, &yaw_odom);
+			    odom_vel_bf.x=odometry_vio.vx*100;//机体坐标
+			    odom_vel_bf.y=odometry_vio.vy*100;
+			    odom_vel_bf.z=odometry_vio.vz;
+			    odom_vel_3d=dcm_matrix*odom_vel_bf;
+			    odom_3d.x=odometry_vio.x*100;
+			    odom_3d.y=odometry_vio.y*100;
+//			    usb_printf_dir("$%d %d;", (int16_t)(odometry_vio.vx*100), (int16_t)(gyro_ef.y*param->flow_gain.value.z));
+//			    usb_printf("x:%f|y:%f, %f|%f, %f\n",odometry_vio.x,odometry_vio.y, odometry_vio.vx,odometry_vio.vy, yaw_odom*RAD_TO_DEG);
+				get_odom_xy=true;
+				break;
+			case MAVLINK_MSG_ID_DISTANCE_SENSOR:
+				mavlink_msg_distance_sensor_decode(msg_received, &distance_sensor);
+//				usb_printf("dis:%d|q:%d\n",distance_sensor.current_distance,distance_sensor.signal_quality);
+				if(distance_sensor.current_distance>3&&distance_sensor.current_distance<1200){
+					rf_alt_raw=(float)distance_sensor.current_distance-2.0f;
+					rf_alt_raw_healthy=true;
+					if(USE_ODOM_Z){
+						break;
+					}
+					if(!rangefinder_state.alt_healthy){
+						rangefinder_state.alt_cm_filt.reset(rf_alt_raw);//重置滤波器
+					}
+					rangefinder_state.alt_cm=rangefinder_state.alt_cm_filt.apply(rf_alt_raw, (float)(HAL_GetTick()-rangefinder_state.last_healthy_ms)*0.001);
+					rangefinder_state.alt_cm=rangefinder_state.alt_cm*MAX(0.707f, dcm_matrix.c.z);
+					rangefinder_state.last_healthy_ms=HAL_GetTick();
+					get_rangefinder_data=true;
+					if(distance_sensor.current_distance>100.0f){
+						rangefinder_state.enabled=true;
+					}
+//					usb_printf("dis4:%f\n",rangefinder_state.alt_cm);
+					rangefinder_state.alt_healthy=true;
+					rangefinder_state.last_update_ms=HAL_GetTick();
+				}else{
+					rf_alt_raw=0.0f;
+					rf_alt_raw_healthy=false;
+					if(!USE_ODOM_Z){
+						rangefinder_state.alt_healthy=false;
+						rangefinder_state.last_update_ms=HAL_GetTick();
+					}
+				}
+				break;
 			default:
 				break;
 		}
@@ -2576,16 +2630,15 @@ void distribute_mavlink_data(void){
 }
 
 static mavlink_message_t msg_received[MAVLINK_COMM_NUM_BUFFERS];
-static mavlink_status_t status[MAVLINK_COMM_NUM_BUFFERS];
 void comm0_callback(void){
 #if COMM_0==MAV_COMM
-	parse_mavlink_data(MAVLINK_COMM_0, get_comm0_data(), &msg_received[MAVLINK_COMM_0], &status[MAVLINK_COMM_0]);
+	parse_mavlink_data(MAVLINK_COMM_0, get_comm0_data(), &msg_received[MAVLINK_COMM_0], mavlink_get_channel_status(MAVLINK_COMM_0));
 #endif
 }
 
 void comm1_callback(void){
 #if COMM_1==MAV_COMM
-	parse_mavlink_data(MAVLINK_COMM_1, get_comm1_data(), &msg_received[MAVLINK_COMM_1], &status[MAVLINK_COMM_1]);
+	parse_mavlink_data(MAVLINK_COMM_1, get_comm1_data(), &msg_received[MAVLINK_COMM_1], mavlink_get_channel_status(MAVLINK_COMM_1));
 #elif COMM_1==GPS_COMM
 	get_gnss_data(get_comm1_data());
 #elif COMM_1==TFMINI_COMM
@@ -2599,7 +2652,7 @@ void comm1_callback(void){
 
 void comm2_callback(void){
 #if COMM_2==MAV_COMM
-	parse_mavlink_data(MAVLINK_COMM_2, get_comm2_data(), &msg_received[MAVLINK_COMM_2], &status[MAVLINK_COMM_2]);
+	parse_mavlink_data(MAVLINK_COMM_2, get_comm2_data(), &msg_received[MAVLINK_COMM_2], mavlink_get_channel_status(MAVLINK_COMM_2));
 #elif COMM_2==GPS_COMM
 	get_gnss_data(get_comm2_data());
 #elif COMM_2==TFMINI_COMM
@@ -2613,7 +2666,7 @@ void comm2_callback(void){
 
 void comm3_callback(void){
 #if COMM_3==MAV_COMM
-	parse_mavlink_data(MAVLINK_COMM_3, get_comm3_data(), &msg_received[MAVLINK_COMM_3], &status[MAVLINK_COMM_3]);
+	parse_mavlink_data(MAVLINK_COMM_3, get_comm3_data(), &msg_received[MAVLINK_COMM_3], mavlink_get_channel_status(MAVLINK_COMM_3));
 #elif COMM_3==GPS_COMM
 	get_gnss_data(get_comm3_data());
 #elif COMM_3==TFMINI_COMM
@@ -2627,7 +2680,7 @@ void comm3_callback(void){
 
 void comm4_callback(void){
 #if COMM_4==MAV_COMM
-	parse_mavlink_data(MAVLINK_COMM_4, get_comm4_data(), &msg_received[MAVLINK_COMM_4], &status[MAVLINK_COMM_4]);
+	parse_mavlink_data(MAVLINK_COMM_4, get_comm4_data(), &msg_received[MAVLINK_COMM_4], mavlink_get_channel_status(MAVLINK_COMM_4));
 #elif COMM_4==GPS_COMM
 	get_gnss_data(get_comm4_data());
 #elif COMM_4==TFMINI_COMM
@@ -2644,7 +2697,7 @@ void comm_uwb_callback(void){
 	uint16_t length=rbGetCount(&uwb->ringbuffer_uwb_rx);
 	while(length>0){
 	  length--;
-	  parse_mavlink_data(MAVLINK_COMM_5, rbPop(&uwb->ringbuffer_uwb_rx), &msg_received[MAVLINK_COMM_5], &status[MAVLINK_COMM_5]);
+	  parse_mavlink_data(MAVLINK_COMM_5, rbPop(&uwb->ringbuffer_uwb_rx), &msg_received[MAVLINK_COMM_5], mavlink_get_channel_status(MAVLINK_COMM_5));
 	}
 #elif COMM_UWB==CONFIG_COMM
 	if(COMM_0==DEV_COMM){
@@ -3405,12 +3458,20 @@ void update_mag_data(void){
 				}
 				clear_mag_correct_delta--;
 			}else{
-				mag_corrected=true;
+				if(USE_VIO&&!update_ned){
+					mag_corrected=false;
+				}else{
+					mag_corrected=true;
+				}
 				mag_correct-=mag_offset*c_gain;
 			}
 		}else{
 			mag_orin=dcm_matrix*mag_filt;
-			mag_corrected=true;
+			if(USE_VIO&&!update_ned){
+				mag_corrected=false;
+			}else{
+				mag_corrected=true;
+			}
 			clear_mag_correct_delta=0;
 		}
 		mag_filt = _mag_filter.apply(mag_correct);
@@ -3711,6 +3772,8 @@ void uwb_position_update(void){
 		_uwb_pos_filter.reset(uwb_pos);
 		ned_current_pos.x=uwb_pos.x;
 		ned_current_pos.y=uwb_pos.y;
+		ned_odom_offset.x=uwb_pos.x-odom_pos_x;
+		ned_odom_offset.y=uwb_pos.y-odom_pos_y;
 		get_uwb_pos=true;
 	}
 	currunt_uwb_ms=HAL_GetTick();
@@ -3719,6 +3782,8 @@ void uwb_position_update(void){
 		uwb_pos.y=constrain_float(uwb_pos.y, ned_current_pos.y-50.0f, ned_current_pos.y+50.0f);
 	}
 	uwb_pos = _uwb_pos_filter.apply(uwb_pos, (float)(currunt_uwb_ms-last_uwb_ms)*0.001f);
+	ned_current_pos.x+=(uwb_pos.x-ned_current_pos.x)*uwb_pos_gain;
+	ned_current_pos.y+=(uwb_pos.y-ned_current_pos.y)*uwb_pos_gain;
 	last_uwb_ms = currunt_uwb_ms;
 	use_uwb=true;
 #endif
@@ -3766,8 +3831,8 @@ float get_wall_vel_z(void){
 }
 
 static uint32_t update_odom_time=0;
-static float odom_pos_x=0.0f, odom_pos_y=0.0f, odom_vel_x=0.0f, odom_vel_y=0.0f, odom_acc_gain=0.02f, odom_optical_gain=0.03f;
-static float odom_vel_x_acc=0.0f, odom_vel_y_acc=0.0f, odom_vel_x_raw=0.0f, odom_vel_y_raw=0.0f;
+static float odom_acc_gain=0.02f, odom_optical_gain=0.03f;
+static float odom_vel_x_acc=0.0f, odom_vel_y_acc=0.0f, odom_vel_x_raw=0.0f, odom_vel_y_raw=0.0f, vio_yaw_delta=0.0f;
 static float odom_vel_x_buff[400], odom_vel_y_buff[400];
 static int16_t odom_vel_last_tick=0, odom_tc=0, odom_vel_tick=0;
 static bool odom_vel_init=false;
@@ -3886,6 +3951,35 @@ void ekf_odom_xy(void){
 	}else{
 		get_odom_xy=false;
 	}
+#elif USE_VIO
+	if((!get_gnss_state())&&get_perching()!=PERCHING_GROUND){
+		if(get_odom_xy){
+			odom_pos_x=(odom_3d.x*cosf(vio_yaw_delta)+odom_3d.y*sinf(vio_yaw_delta))+ned_odom_offset.x;  //cm
+			odom_pos_y=(-odom_3d.x*sinf(vio_yaw_delta)+odom_3d.y*cosf(vio_yaw_delta))+ned_odom_offset.y;  //cm
+			odom_vel_x=odom_vel_3d.x*cosf(vio_yaw_delta)+odom_vel_3d.y*sinf(vio_yaw_delta);  //cm/s
+			odom_vel_y=-odom_vel_3d.x*sinf(vio_yaw_delta)+odom_vel_3d.y*cosf(vio_yaw_delta);  //cm/s
+			get_odom_xy=false;
+			get_odom_location=true;
+			yaw_map=wrap_PI(yaw_odom);  //rad 外部传入的偏航角必须z轴向下的弧度角,即NED或FRD坐标系
+			if(time_last_attitude==0){
+				ahrs->yaw_init=yaw_map;
+				ahrs->reset();
+			}
+			time_last_attitude=HAL_GetTick();
+			get_mav_yaw=!update_ned;
+			odom_safe=true;
+		}
+		if(get_uwb_pos){
+			ned_odom_offset.x=(uwb_pos.x-odom_pos_x)*uwb_pos_gain;
+			ned_odom_offset.y=(uwb_pos.y-odom_pos_y)*uwb_pos_gain;
+		}
+	}else{
+		vio_yaw_delta=wrap_PI(yaw_odom-yaw_rad);
+		ned_odom_offset.x=ned_current_pos.x-(odom_3d.x*cosf(vio_yaw_delta)+odom_3d.y*sinf(vio_yaw_delta));
+		ned_odom_offset.y=ned_current_pos.y-(-odom_3d.x*sinf(vio_yaw_delta)+odom_3d.y*cosf(vio_yaw_delta));
+		get_odom_location=false;
+		update_ned=true;
+	}
 #else
 	if(!ahrs->is_initialed()||(!ahrs_healthy)||!USE_FLOW){
 		return;
@@ -3919,10 +4013,6 @@ void ekf_odom_xy(void){
 			}
 			odom_pos_x+=odom_vel_x_raw*_dt;
 			odom_pos_y+=odom_vel_y_raw*_dt;
-		}
-		if(get_uwb_pos){
-			odom_pos_x+=(uwb_pos.x-odom_pos_x)*uwb_pos_gain;
-			odom_pos_y+=(uwb_pos.y-odom_pos_y)*uwb_pos_gain;
 		}
 		odom_vel_x_acc=odom_vel_x_acc*(1-odom_optical_gain)+odom_vel_x_raw*odom_optical_gain;
 		odom_vel_y_acc=odom_vel_y_acc*(1-odom_optical_gain)+odom_vel_y_raw*odom_optical_gain;
@@ -3963,7 +4053,7 @@ void ekf_gnss_xy(void){
 			robot_state_desired=STATE_LANDED;
 		}
 	}
-	if(get_gnss_location){
+	if(get_gnss_location||get_odom_location){
 		update_pos=true;
 		update_gnss_time=HAL_GetTick();
 	}else{
